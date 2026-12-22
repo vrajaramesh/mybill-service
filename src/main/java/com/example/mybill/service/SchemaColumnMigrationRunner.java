@@ -177,6 +177,29 @@ public class SchemaColumnMigrationRunner implements ApplicationRunner {
             } catch (Exception e) {
                 System.err.println("[Migration] ecom_orders admin_notes: " + e.getMessage());
             }
+            // Website delivery: courier (Delhivery) or pickup from the shop, and the parcel's tracking.
+            try {
+                for (String col : List.of(
+                        "delivery_method VARCHAR(10)",   // COURIER | PICKUP (NULL = order from before this option)
+                        "items_total NUMERIC(10,2)",
+                        "delivery_charge NUMERIC(10,2) NOT NULL DEFAULT 0",
+                        "ship_weight_grams INTEGER",
+                        "courier VARCHAR(20)",
+                        "awb VARCHAR(40)",
+                        "courier_status VARCHAR(60)",
+                        "courier_location VARCHAR(150)",
+                        "courier_status_at TIMESTAMP",
+                        "expected_delivery VARCHAR(40)",
+                        "courier_pickup_id VARCHAR(40)",
+                        "courier_cost NUMERIC(10,2)",
+                        "courier_notified VARCHAR(30)",
+                        "shipped_at TIMESTAMP",
+                        "delivered_at TIMESTAMP")) {
+                    jdbcTemplate.execute("ALTER TABLE \"" + s + "\".ecom_orders ADD COLUMN IF NOT EXISTS " + col);
+                }
+            } catch (Exception e) {
+                System.err.println("[Migration] ecom_orders delivery columns: " + e.getMessage());
+            }
             try {
                 jdbcTemplate.execute("""
                     CREATE TABLE IF NOT EXISTS "%s".firm_settings (

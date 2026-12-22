@@ -34,6 +34,7 @@ public class RazorpayController {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private JwtUtil jwtUtil;
     @Autowired private com.example.mybill.service.EcomPaymentService ecomPaymentService;
+    @Autowired private com.example.mybill.service.EcomCourierService ecomCourier;
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -86,6 +87,27 @@ public class RazorpayController {
      *
      * Returns: { razorpayOrderId, amount (INR), currency, orderId (internal) }
      */
+    /**
+     * POST /api/public/{firmCode}/checkout/delivery-quote  { pincode }
+     * Courier option for the customer's cart: { courierAvailable, courierCharge, pickupAvailable, transitDays, message }.
+     */
+    @PostMapping("/{firmCode}/checkout/delivery-quote")
+    public ResponseEntity<?> deliveryQuote(
+            @PathVariable String firmCode,
+            @RequestBody Map<String, String> body,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        Map<String, Object> customer = extractEcomCustomer(firmCode, authHeader);
+        if (customer == null) return ResponseEntity.status(401).body(Map.of("error", "Authentication required"));
+        Optional<Firm> firmOpt = getActiveFirm(firmCode);
+        if (firmOpt.isEmpty()) return ResponseEntity.notFound().build();
+        try {
+            return ResponseEntity.ok(ecomCourier.quoteCart(firmOpt.get().getSchemaName(),
+                ((Number) customer.get("customer_id")).intValue(), body.getOrDefault("pincode", "")).toMap());
+        } catch (com.example.mybill.service.EcomCourierService.EcomCourierException e) {
+            return ResponseEntity.status(e.status).body(Map.of("error", e.getMessage()));
+        }
+    }
+
     @PostMapping("/{firmCode}/checkout/create-order")
     public ResponseEntity<?> createOrder(
             @PathVariable String firmCode,
@@ -109,10 +131,19 @@ public class RazorpayController {
         String deliveryCity  = body.getOrDefault("deliveryCity", "").trim();
         String deliveryPin   = body.getOrDefault("deliveryPincode", "").trim();
         String notes         = body.getOrDefault("notes", "");
+        String deliveryMethod = body.getOrDefault("deliveryMethod", "").trim().toUpperCase();
 
         if (deliveryName.isEmpty() || deliveryPhone.isEmpty() || deliveryAddr.isEmpty()
                 || deliveryCity.isEmpty() || deliveryPin.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "All delivery fields are required"));
+        }
+        if (!com.example.mybill.service.EcomCourierService.COURIER.equals(deliveryMethod)
+                && !com.example.mybill.service.EcomCourierService.PICKUP.equals(deliveryMethod)) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                "Please choose courier delivery or pickup from the shop (refresh the page if you don't see the choice)"));
+        }
+        if (!com.example.mybill.service.EcomCourierService.validPincode(deliveryPin)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Enter a valid 6-digit pincode"));
         }
 
         // Fetch cart items with product details
@@ -134,7 +165,26 @@ public class RazorpayController {
             BigDecimal qty   = (BigDecimal) row.get("quantity");
             total = total.add(price.multiply(qty));
         }
-        total = total.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal itemsTotal = total.setScale(2, RoundingMode.HALF_UP);
+
+        // Courier charge worked out again here (never trusted from the browser); pickup is free.
+        BigDecimal deliveryCharge = BigDecimal.ZERO.setScale(2);
+        Integer shipWeight = null;
+        if (com.example.mybill.service.EcomCourierService.COURIER.equals(deliveryMethod)) {
+            com.example.mybill.service.EcomCourierService.Quote quote;
+            try {
+                quote = ecomCourier.quote(s, cartRows, deliveryPin);
+            } catch (com.example.mybill.service.EcomCourierService.EcomCourierException e) {
+                return ResponseEntity.status(e.status).body(Map.of("error", e.getMessage()));
+            }
+            if (!quote.courierAvailable()) {
+                return ResponseEntity.badRequest().body(Map.of("error", quote.message() != null ? quote.message()
+                    : "Courier delivery is not available to " + deliveryPin));
+            }
+            deliveryCharge = quote.courierCharge();
+            shipWeight = quote.weightGrams();
+        }
+        total = itemsTotal.add(deliveryCharge).setScale(2, RoundingMode.HALF_UP);
 
         // Create Razorpay order
         try {
@@ -155,11 +205,13 @@ public class RazorpayController {
             jdbcTemplate.update(
                 "INSERT INTO \"" + s + "\".ecom_orders " +
                 "(customer_id, razorpay_order_id, amount, status, delivery_name, delivery_phone, " +
-                " delivery_email, delivery_address, delivery_city, delivery_pincode, notes) " +
-                "VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?)",
+                " delivery_email, delivery_address, delivery_city, delivery_pincode, notes, " +
+                " delivery_method, items_total, delivery_charge, ship_weight_grams) " +
+                "VALUES (?,?,?,'PENDING',?,?,?,?,?,?,?,?,?,?,?)",
                 customerId, razorpayOrderId, total,
                 deliveryName, deliveryPhone, deliveryEmail,
-                deliveryAddr, deliveryCity, deliveryPin, notes);
+                deliveryAddr, deliveryCity, deliveryPin, notes,
+                deliveryMethod, itemsTotal, deliveryCharge, shipWeight);
 
             // Get the internal order_id
             Integer internalOrderId = jdbcTemplate.queryForObject(
@@ -183,16 +235,19 @@ public class RazorpayController {
                     price.multiply(qty).setScale(2, RoundingMode.HALF_UP));
             }
 
-            return ResponseEntity.ok(Map.of(
-                "razorpayOrderId", razorpayOrderId,
-                "amount",          total,
-                "amountPaise",     total.multiply(new BigDecimal("100")).intValue(),
-                "currency",        "INR",
-                "orderId",         internalOrderId,
-                "customerName",    customer.get("name"),
-                "customerEmail",   deliveryEmail,
-                "customerPhone",   deliveryPhone
-            ));
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("razorpayOrderId", razorpayOrderId);
+            result.put("amount", total);
+            result.put("itemsTotal", itemsTotal);
+            result.put("deliveryCharge", deliveryCharge);
+            result.put("deliveryMethod", deliveryMethod);
+            result.put("amountPaise", total.multiply(new BigDecimal("100")).intValue());
+            result.put("currency", "INR");
+            result.put("orderId", internalOrderId);
+            result.put("customerName", customer.get("name"));
+            result.put("customerEmail", deliveryEmail);
+            result.put("customerPhone", deliveryPhone);
+            return ResponseEntity.ok(result);
 
         } catch (Exception e) {
             return ResponseEntity.status(500).body(Map.of("error", "Payment gateway error: " + e.getMessage()));
@@ -288,7 +343,8 @@ public class RazorpayController {
         List<Map<String, Object>> orders = jdbcTemplate.queryForList(
             "SELECT order_id, razorpay_order_id, razorpay_payment_id, amount, status, " +
             "       delivery_name, delivery_phone, delivery_address, delivery_city, delivery_pincode, " +
-            "       notes, created_at, paid_at " +
+            "       notes, created_at, paid_at, delivery_method, items_total, delivery_charge, courier, awb, " +
+            "       courier_status, courier_location, courier_status_at, expected_delivery, shipped_at, delivered_at " +
             "FROM \"" + s + "\".ecom_orders WHERE customer_id = ? ORDER BY created_at DESC",
             customerId);
 
@@ -318,6 +374,7 @@ public class RazorpayController {
             Map<String, Object> o = new LinkedHashMap<>(order);
             int oid = ((Number) o.get("order_id")).intValue();
             o.put("items", itemsByOrder.getOrDefault(oid, List.of()));
+            com.example.mybill.service.EcomCourierService.addTrackingUrl(o);
             result.add(o);
         }
 
@@ -352,6 +409,7 @@ public class RazorpayController {
         List<Map<String, Object>> items = jdbcTemplate.queryForList(
             "SELECT * FROM \"" + s + "\".ecom_order_items WHERE order_id = ?", orderId);
         order.put("items", items);
+        com.example.mybill.service.EcomCourierService.addTrackingUrl(order);
 
         return ResponseEntity.ok(order);
     }

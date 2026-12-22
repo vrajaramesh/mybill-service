@@ -27,6 +27,7 @@ import com.example.mybill.boutique.exception.AgentApiException;
 public class AgentController {
 
     @Autowired private com.example.mybill.boutique.courier.CourierService courierService;
+    @Autowired private com.example.mybill.service.EcomCourierService ecomCourier;
     @Autowired private AgentCatalogService catalogService;
     @Autowired private AgentCustomerService customerService;
     @Autowired private AgentOrderService orderService;
@@ -193,7 +194,13 @@ public class AgentController {
     /** Courier status sync for the agent's firm (called by srisa-agent's scheduled job). */
     @PostMapping("/courier/sync")
     public Map<String, Integer> courierSync() {
-        return courierService.sync();
+        Map<String, Integer> stats = new java.util.LinkedHashMap<>(courierService.sync());
+        // Website (srisafabrics.com) parcels of the same firm, in the same 30-minute job.
+        String schema = com.example.mybill.multitenancy.TenantContext.getCurrentTenant();
+        if (schema != null) {
+            ecomCourier.sync(schema).forEach((k, v) -> stats.put("web_" + k, v));
+        }
+        return stats;
     }
 
     @GetMapping("/orders/{orderNo}")

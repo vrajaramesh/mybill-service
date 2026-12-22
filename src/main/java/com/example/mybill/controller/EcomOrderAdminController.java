@@ -19,6 +19,12 @@ public class EcomOrderAdminController {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private com.example.mybill.service.EcomCourierService ecomCourier;
+
+    @Autowired
+    private com.example.mybill.multitenancy.JwtUtil jwtUtil;
+
     /** Statuses in progression order. */
     public static final List<String> VALID_STATUSES =
         List.of("PAID", "PROCESSING", "READY", "SHIPPED", "DELIVERED", "CANCELLED");
@@ -37,6 +43,9 @@ public class EcomOrderAdminController {
             "       o.delivery_name, o.delivery_phone, o.delivery_email, " +
             "       o.delivery_address, o.delivery_city, o.delivery_pincode, " +
             "       o.notes, o.created_at, o.paid_at, " +
+            "       o.delivery_method, o.items_total, o.delivery_charge, o.ship_weight_grams, o.courier, o.awb, " +
+            "       o.courier_status, o.courier_location, o.courier_status_at, o.expected_delivery, o.courier_cost, " +
+            "       o.shipped_at, o.delivered_at, " +
             "       c.name AS customer_name, c.email AS customer_email, c.phone AS customer_phone " +
             "FROM \"" + s + "\".ecom_orders o " +
             "LEFT JOIN \"" + s + "\".ecom_customers c ON c.customer_id = o.customer_id " +
@@ -83,6 +92,7 @@ public class EcomOrderAdminController {
             Map<String, Object> o = new LinkedHashMap<>(order);
             int oid = ((Number) o.get("order_id")).intValue();
             o.put("items", itemsByOrder.getOrDefault(oid, List.of()));
+            com.example.mybill.service.EcomCourierService.addTrackingUrl(o);
             result.add(o);
         }
 
@@ -123,5 +133,54 @@ public class EcomOrderAdminController {
         }
 
         return ResponseEntity.ok(Map.of("updated", true, "status", newStatus.toUpperCase()));
+    }
+
+    // ── Delhivery (courier orders) ───────────────────────────────────────────
+
+    /** What would be booked: parcel weight, cover and Delhivery's cost. ?weight= grams of contents, ?cover= name. */
+    @GetMapping("/{orderId}/courier/plan")
+    public ResponseEntity<?> courierPlan(@PathVariable int orderId,
+                                         @RequestParam(required = false) Integer weight,
+                                         @RequestParam(required = false) String cover) {
+        return courier(s -> ecomCourier.plan(s, orderId, weight, cover));
+    }
+
+    /** Books Delhivery (AWB + pickup); the order becomes SHIPPED and the customer is told on WhatsApp. */
+    @PostMapping("/{orderId}/courier/book")
+    public ResponseEntity<?> courierBook(@PathVariable int orderId,
+                                         @RequestBody(required = false) Map<String, Object> body,
+                                         jakarta.servlet.http.HttpServletRequest request) {
+        Integer weight = body != null && body.get("weightGrams") instanceof Number n ? n.intValue() : null;
+        String cover = body != null && body.get("cover") != null ? body.get("cover").toString() : null;
+        return courier(s -> ecomCourier.book(s, orderId, weight, cover, staff(request)));
+    }
+
+    @GetMapping("/{orderId}/courier/label")
+    public ResponseEntity<?> courierLabel(@PathVariable int orderId) {
+        return courier(s -> Map.of("url", ecomCourier.label(s, orderId)));
+    }
+
+    /** Cancels the shipment before Delhivery picks it up; the order goes back to Ready. */
+    @PostMapping("/{orderId}/courier/cancel")
+    public ResponseEntity<?> courierCancel(@PathVariable int orderId, jakarta.servlet.http.HttpServletRequest request) {
+        return courier(s -> ecomCourier.cancel(s, orderId, staff(request)));
+    }
+
+    private ResponseEntity<?> courier(java.util.function.Function<String, Object> action) {
+        String s = TenantContext.getCurrentTenant();
+        if (s == null) return ResponseEntity.status(401).body(Map.of("error", "Unauthorized"));
+        try {
+            return ResponseEntity.ok(action.apply(s));
+        } catch (com.example.mybill.service.EcomCourierService.EcomCourierException e) {
+            return ResponseEntity.status(e.status).body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    private String staff(jakarta.servlet.http.HttpServletRequest request) {
+        try {
+            return jwtUtil.extractClaims(request.getHeader("Authorization").substring("Bearer ".length())).getSubject();
+        } catch (Exception e) {
+            return "staff";
+        }
     }
 }
