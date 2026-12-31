@@ -28,15 +28,18 @@ public class PublicReviewController {
     private final ReviewDraftService drafts;
     private final Map<String, String> googleUrls;
     private final Map<String, String> shopNames;
+    private final Map<String, String> whatsappNumbers;
 
     public PublicReviewController(FirmRepository firmRepository, JdbcTemplate jdbc, ReviewDraftService drafts,
                                   @Value("${ecom.review.google-urls:srisa=https://g.page/r/CV34TwHn8O9gEBM/review}") String urls,
-                                  @Value("${ecom.review.shop-names:srisa=Srisa Fabrics & Boutique}") String names) {
+                                  @Value("${ecom.review.shop-names:srisa=Srisa Fabrics & Boutique}") String names,
+                                  @Value("${ecom.review.whatsapp:srisa=919491647691}") String whatsapp) {
         this.firmRepository = firmRepository;
         this.jdbc = jdbc;
         this.drafts = drafts;
         this.googleUrls = parse(urls);
         this.shopNames = parse(names);
+        this.whatsappNumbers = parse(whatsapp);
     }
 
     @GetMapping("/{firmCode}/review-config")
@@ -50,6 +53,7 @@ public class PublicReviewController {
         out.put("shopName", shopName(firm.get()));
         out.put("googleReviewUrl", url);
         String wa = whatsapp(firm.get().getSchemaName());
+        if (wa == null) wa = whatsappNumbers.get(code);
         if (wa != null) out.put("whatsappPhone", wa);
         out.put("bought", ReviewDraftService.BOUGHT.keySet());
         out.put("liked", ReviewDraftService.LIKED.keySet());
