@@ -29,17 +29,20 @@ public class PublicReviewController {
     private final Map<String, String> googleUrls;
     private final Map<String, String> shopNames;
     private final Map<String, String> whatsappNumbers;
+    private final Map<String, String> placeIds;
 
     public PublicReviewController(FirmRepository firmRepository, JdbcTemplate jdbc, ReviewDraftService drafts,
                                   @Value("${ecom.review.google-urls:srisa=https://g.page/r/CV34TwHn8O9gEBM/review}") String urls,
                                   @Value("${ecom.review.shop-names:srisa=Srisa Fabrics & Boutique}") String names,
-                                  @Value("${ecom.review.whatsapp:srisa=919491647691}") String whatsapp) {
+                                  @Value("${ecom.review.whatsapp:srisa=919491647691}") String whatsapp,
+                                  @Value("${ecom.review.place-ids:srisa=ChIJD6cEEACVyzsRXfhPAefw72A}") String places) {
         this.firmRepository = firmRepository;
         this.jdbc = jdbc;
         this.drafts = drafts;
         this.googleUrls = parse(urls);
         this.shopNames = parse(names);
         this.whatsappNumbers = parse(whatsapp);
+        this.placeIds = parse(places);
     }
 
     @GetMapping("/{firmCode}/review-config")
@@ -52,6 +55,9 @@ public class PublicReviewController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("shopName", shopName(firm.get()));
         out.put("googleReviewUrl", url);
+        // Google place id: lets Android phones open the review form in the Google Maps app instead of the browser
+        String placeId = placeIds.get(code);
+        if (placeId != null) out.put("googlePlaceId", placeId);
         String wa = whatsapp(firm.get().getSchemaName());
         if (wa == null) wa = whatsappNumbers.get(code);
         if (wa != null) out.put("whatsappPhone", wa);
