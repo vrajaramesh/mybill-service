@@ -109,8 +109,10 @@ public class EcomVisitorsService {
             + "AND logName:\"run.googleapis.com%2Frequests\" AND timestamp>=\"" + since + "\" AND timestamp<\"" + until + "\" ";
         List<JsonNode> pages = read(base + "AND httpRequest.requestMethod=\"GET\" AND (httpRequest.requestUrl:\"/?\" OR httpRequest.requestUrl=~\"/$\")");
         List<JsonNode> api = read(base + "AND httpRequest.requestMethod=\"POST\" AND httpRequest.requestUrl:\"/api/public/\"");
+        List<JsonNode> reviewPages = read(base + "AND httpRequest.requestMethod=\"GET\" AND httpRequest.requestUrl=~\"/review/?(\\\\?|$)\"");
 
         Map<String, Object> result = aggregate(pages, api, from, end);
+        result.put("reviews", reviews(reviewPages, api, from, end));
         result.put("period", period);
         result.put("from", from.toString());
         result.put("to", end.toString());
@@ -119,6 +121,35 @@ public class EcomVisitorsService {
         result.put("generatedAt", ZonedDateTime.now(IST).toString());
         cache.put(key, new Cached(result, System.currentTimeMillis()));
         return result;
+    }
+
+    /** Review QR page (/review): people who opened it, made a draft, tapped Google / WhatsApp (unique IPs). */
+    private Map<String, Object> reviews(List<JsonNode> pages, List<JsonNode> api, LocalDate from, LocalDate end) {
+        Set<String> opened = new HashSet<>(), drafted = new HashSet<>(), google = new HashSet<>(), whatsapp = new HashSet<>();
+        for (JsonNode e : pages) {
+            JsonNode h = e.path("httpRequest");
+            LocalDate day = day(e);
+            if (day == null || day.isBefore(from) || day.isAfter(end) || h.path("status").asInt(200) >= 400) continue;
+            String ua = h.path("userAgent").asText("");
+            if (ua.isBlank() || BOT_UA.matcher(ua).find()) continue;
+            opened.add(h.path("remoteIp").asText(""));
+        }
+        for (JsonNode e : api) {
+            JsonNode h = e.path("httpRequest");
+            LocalDate day = day(e);
+            if (day == null || day.isBefore(from) || day.isAfter(end) || h.path("status").asInt(200) >= 400) continue;
+            String url = h.path("requestUrl").asText("");
+            String ip = h.path("remoteIp").asText("");
+            if (url.matches(".*/api/public/[^/]+/review-draft(\\?.*)?$")) drafted.add(ip);
+            else if (url.matches(".*/api/public/[^/]+/review-event\\?.*\\ba=google.*")) google.add(ip);
+            else if (url.matches(".*/api/public/[^/]+/review-event\\?.*\\ba=whatsapp.*")) whatsapp.add(ip);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("opened", opened.size());
+        m.put("drafted", drafted.size());
+        m.put("openedGoogle", google.size());
+        m.put("toldOwner", whatsapp.size());
+        return m;
     }
 
     private Map<String, Object> aggregate(List<JsonNode> pages, List<JsonNode> api, LocalDate from, LocalDate end) {
